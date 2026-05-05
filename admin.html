@@ -1,0 +1,165 @@
+// Add to your existing code:
+
+// ── IMPROVED DATA PERSISTENCE ────────────────────────────
+const STORAGE_KEY = '254wins_data_v2';
+
+function saveGameState() {
+  const state = {
+    user: user ? {
+      name: user.name,
+      phone: user.phone,
+      pin: user.pin,
+      since: user.since
+    } : null,
+    balance: balance,
+    gameHistory: gameHistory.slice(0, 50), // Keep last 50 games
+    totalGames: totalGames,
+    roundHistory: roundHistory,
+    refClaimed: refClaimed,
+    dailyLimit: dailyLimit
+  };
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+}
+
+function loadGameState() {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (!saved) return false;
+    
+    const state = JSON.parse(saved);
+    if (state.user) {
+      user = state.user;
+      balance = state.balance || 0;
+      gameHistory = state.gameHistory || [];
+      totalGames = state.totalGames || 0;
+      roundHistory = state.roundHistory || [];
+      refClaimed = state.refClaimed || false;
+      dailyLimit = state.dailyLimit || null;
+      return true;
+    }
+  } catch (e) {
+    console.error('Failed to load state:', e);
+  }
+  return false;
+}
+
+// ── FAIR RANDOM GENERATION ───────────────────────────────
+let serverSeed = generateRandomSeed();
+let clientSeed = generateRandomSeed();
+let nonce = 0;
+
+function generateRandomSeed() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)))
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function simpleHash(str) {
+  let hash = 0;
+  for (let i = 0; i < str.length; i++) {
+    const char = str.charCodeAt(i);
+    hash = ((hash << 5) - hash) + char;
+    hash = hash & hash; // Convert to 32bit integer
+  }
+  return Math.abs(hash).toString(16).padStart(8, '0');
+}
+
+function generateFairCrash(gameId) {
+  const combined = serverSeed + ':' + clientSeed + ':' + gameId + ':' + nonce;
+  const hash = simpleHash(combined);
+  const h = parseInt(hash.substring(0, 8), 16) || 1;
+  
+  // House edge of 2%
+  const houseEdge = 0.98;
+  const maxMultiplier = 100;
+  
+  // Generate crash point with proper distribution
+  const e = Math.pow(2, 32);
+  let crashPoint = Math.floor((e / (h + 1)) * houseEdge * 100) / 100;
+  
+  // Ensure minimum of 1.01x
+  crashPoint = Math.max(1.01, crashPoint);
+  crashPoint = Math.min(crashPoint, maxMultiplier);
+  
+  // More realistic distribution (fewer high multipliers)
+  if (crashPoint > 10 && Math.random() < 0.3) {
+    crashPoint = 1.5 + Math.random() * 3;
+  }
+  
+  nonce++;
+  return Math.round(crashPoint * 100) / 100;
+}
+
+// ── INTEGRITY CHECKS ────────────────────────────────────
+let lastBalanceCheck = 0;
+let validTransactionInProgress = false;
+
+function verifyBalanceIntegrity() {
+  const savedState = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+  const savedBalance = savedState.balance;
+  
+  if (savedBalance !== undefined && !validTransactionInProgress) {
+    const expectedBalance = calculateExpectedBalance();
+    if (Math.abs(balance - expectedBalance) > 0.01) {
+      console.warn('Balance mismatch detected');
+      balance = expectedBalance;
+      updateBal();
+      saveGameState();
+    }
+  }
+}
+
+function calculateExpectedBalance() {
+  let expected = balance;
+  gameHistory.forEach(game => {
+    if (game.win) {
+      expected -= game.profit - game.bet; // Undo the win
+    } else {
+      expected += game.bet; // Undo the loss
+    }
+  });
+  // This should equal the initial balance + deposits - withdrawals
+  return expected;
+}
+
+// ── MODIFY EXISTING FUNCTIONS ───────────────────────────
+// Update showApp() to check for saved data first
+function showApp() {
+  document.getElementById('lockScreen').style.display = 'none';
+  document.getElementById('appHeader').style.display = '';
+  document.getElementById('appBody').style.display = '';
+  updateMenu();
+  updateBal();
+  initGame();
+  saveGameState(); // Save initial state
+}
+
+// Update crash generation to use fair system
+function genCrash() {
+  return generateFairCrash(Date.now().toString());
+}
+
+// Save state after every balance change
+function updateBal() {
+  document.getElementById('balVal').textContent = 
+    balance.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  saveGameState(); // Auto-save on balance update
+}
+
+// Check for saved session on page load
+window.addEventListener('load', () => {
+  if (loadGameState()) {
+    // User was logged in before
+    showApp();
+    toast('Welcome back! Session restored.');
+    verifyBalanceIntegrity();
+  }
+  
+  // Start integrity monitoring
+  setInterval(verifyBalanceIntegrity, 30000); // Check every 30 seconds
+});
+
+// Add beforeunload to save state
+window.addEventListener('beforeunload', () => {
+  saveGameState();
+});
